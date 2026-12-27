@@ -1,0 +1,261 @@
+<!doctype html>
+<!--
+  "Cell information": a table of the cells cellscout has detected that sent a
+  SIB1, shown in viz.py's Scan mode. viz.py builds the rows (CellTable) and
+  sends them with setCells(); setAnonymize() makes the table follow its
+  Anonymize button, and setPicked() highlights the selected cells (clicked on
+  its map, or here). Clicking a row logs "viz:pick <NCI>" to the console,
+  which viz.py reads to add the cell to the selection or take it out. Each
+  row's caret expands the raw records it's based on (the MIB fields and SIB1
+  cellscout reported), which viz.py sends once per cell with setRaw().
+  Served by mock_scm/server.py, which the runners start on localhost.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cell information</title>
+<style>
+  :root {
+    --ink: #0b0b0b;
+    --ink-2: #52514e;
+    --muted: #8c8a85;
+    --line: #e6e5e1;
+    --bg: #ffffff;
+    --band: #f7f6f3;
+    --accent: #2a78d6;
+    --new: #fff4cc;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 20px 12px;
+    background: var(--bg);
+    color: var(--ink);
+    font: 12px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+  }
+  header { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+  h1 { font-size: 20px; margin: 0; }
+  .count { color: var(--ink-2); }
+  .empty {
+    margin-top: 40px; text-align: center; color: var(--muted);
+    border: 1px dashed var(--line); border-radius: 8px; padding: 40px 16px;
+  }
+  .wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; }
+  table { border-collapse: collapse; width: 100%; white-space: nowrap; }
+  th, td { padding: 6px 5px; text-align: left; border-bottom: 1px solid var(--line); }
+  th {
+    position: sticky; top: 0; background: var(--band);
+    font-size: 10px; font-weight: 600; color: var(--ink-2);
+    text-transform: uppercase; letter-spacing: 0.02em;
+  }
+  tbody tr:last-child td { border-bottom: none; }
+  tbody tr:nth-child(even) td { background: #fcfcfb; }
+  tbody tr.new td { animation: flash 2.5s ease-out; }
+  tbody tr[data-nci] { cursor: pointer; }
+  tbody tr[data-nci]:hover td { background: #f1f6fd; }
+  tbody tr.picked td { background: #dceafb; }
+  tbody tr.picked td:first-child { box-shadow: inset 4px 0 var(--accent); }
+  @keyframes flash { from { background: var(--new); } }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  th.num { text-align: right; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
+  .sub { color: var(--muted); }
+  .redacted { color: var(--ink); letter-spacing: -0.05em; user-select: none; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 6px;
+  }
+  .chip::before {
+    content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--chip, var(--muted));
+  }
+  /* The caret column and the raw records under an expanded row. */
+  td.caret { width: 18px; padding-right: 0; }
+  button.caret {
+    border: 0; background: none; padding: 2px 4px; cursor: pointer;
+    color: var(--ink-2); font-size: 11px; line-height: 1; border-radius: 4px;
+  }
+  button.caret:hover { background: var(--line); color: var(--ink); }
+  tbody tr.raw td, tbody tr.raw:nth-child(even) td { background: var(--band); padding: 10px 12px; white-space: normal; }
+  tbody tr.raw:hover td { background: var(--band); }
+  /* Kept within the visible width while the table scrolls sideways. */
+  /* The MIB, then the SIB1 under it (side by side was too cramped in a
+     narrow page, like viz's Combined view). */
+  .rawgrid {
+    display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px;
+    position: sticky; left: 12px; width: calc(100vw - 52px);
+  }
+  .rawgrid > div:first-child pre.json { width: max-content; max-width: 100%; }
+  .rawgrid h3 {
+    margin: 0 0 4px; font-size: 10px; font-weight: 600; color: var(--ink-2);
+    text-transform: uppercase; letter-spacing: 0.02em;
+  }
+  pre.json {
+    margin: 0; padding: 8px 10px; max-height: 320px; overflow: auto;
+    background: #ffffff; border: 1px solid var(--line); border-radius: 6px;
+    font: 11px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace;
+    color: var(--ink); white-space: pre;
+  }
+  .j-key { color: #8a3ab9; }
+  .j-str { color: #1a7f37; }
+  .j-num { color: #0b5cad; }
+  .j-lit { color: #b35900; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Cell information</h1>
+  <span class="count" id="count"></span>
+</header>
+<div id="content"><div class="empty">Waiting for the scan…</div></div>
+
+<script>
+// Same carrier colors as viz.py.
+const COLORS = { "AT&T": "#2a78d6", "T-Mobile": "#eb6834", "Verizon": "#1baf7a" };
+
+let cells = null;   // rows from viz.py, or null before the first setCells()
+let seen = new Set();
+// Anonymize mode, set by viz.py: carriers become viz's stand-in letters and
+// colors ({operator: {letter, color}}), and MHz, BW and PCI are blacked out.
+let anon = { on: false, aliases: {} };
+let picked = new Set();   // NCIs of the cells clicked on viz's map
+let raw = {};             // cell key -> {mib, sib1, sib1_hex}, from viz.py
+let expanded = new Set(); // keys of the rows whose raw records are shown
+
+window.setAnonymize = (state) => {
+  anon = state;
+  render();
+};
+window.setCells = (rows) => {
+  cells = rows;
+  render();
+};
+window.setRaw = (updates) => {
+  Object.assign(raw, updates);
+  if (Object.keys(updates).some((k) => expanded.has(k))) render();
+};
+window.setPicked = (ncis, scroll = true) => {
+  picked = new Set(ncis);
+  render();
+  const first = scroll && document.querySelector("tr.picked");
+  if (first) first.scrollIntoView({ block: "nearest", behavior: "smooth" });
+};
+// A click on a row's caret shows or hides its raw records; a click anywhere
+// else on a cell's row asks viz.py to select it, or unselect it.
+document.addEventListener("click", (e) => {
+  const caret = e.target.closest("button.caret");
+  if (caret) {
+    const key = caret.dataset.key;
+    expanded.has(key) ? expanded.delete(key) : expanded.add(key);
+    render();
+    return;
+  }
+  if (e.target.closest("tr.raw")) return;
+  const tr = e.target.closest("tr[data-nci]");
+  if (tr) console.log(`viz:pick ${tr.dataset.nci}`);
+});
+
+// Pretty-printed JSON, lightly syntax highlighted.
+function jsonHtml(value) {
+  const text = esc(JSON.stringify(value, null, 2));
+  return text.replace(
+    /(&quot;(?:[^&\\]|\\.|&(?!quot;))*?&quot;)(\s*:)?|\b(true|false|null)\b|-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b/g,
+    (m, str, colon, lit) => {
+      if (str) return colon ? `<span class="j-key">${str}</span>${colon}` : `<span class="j-str">${str}</span>`;
+      if (lit) return `<span class="j-lit">${m}</span>`;
+      return `<span class="j-num">${m}</span>`;
+    });
+}
+
+// The raw records under an expanded row.
+function rawRow(r, columns) {
+  const rec = raw[r.key];
+  let body;
+  if (anon.on) {
+    body = '<div class="sub">Hidden while anonymized.</div>';
+  } else if (!rec) {
+    body = '<div class="sub">No raw records for this cell.</div>';
+  } else {
+    const mib = rec.mib ? `<pre class="json">${jsonHtml(rec.mib)}</pre>` : '<div class="sub">No MIB decoded.</div>';
+    const sib1 = rec.sib1 ? `<pre class="json" data-scroll="${esc(r.key)}">${jsonHtml(rec.sib1)}</pre>`
+      : rec.sib1_hex ? `<pre class="json">${jsonHtml(rec.sib1_hex)}</pre>`
+      : '<div class="sub">No SIB1.</div>';
+    body = `<div class="rawgrid">
+      <div><h3>MIB</h3>${mib}</div>
+      <div><h3>SIB1</h3>${sib1}</div>
+    </div>`;
+  }
+  return `<tr class="raw"><td colspan="${columns}">${body}</td></tr>`;
+}
+
+const esc = (v) => String(v).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const dash = '<span class="sub">–</span>';
+const fmt = (v, digits) => v == null ? dash : (digits === undefined ? esc(v) : Number(v).toFixed(digits));
+// Anonymized: one black box per character, so it reads as censored rather
+// than missing (a missing value stays a dash).
+const hide = (v, text) => v == null ? dash
+  : anon.on ? `<span class="redacted">${"█".repeat(String(text).length)}</span>` : esc(text);
+
+// Carrier name and chip color; anonymized, viz's letter for it (a carrier
+// viz hasn't given a letter is shown as unknown).
+function carrierCell(r) {
+  if (r.carrier == null) return dash;
+  if (!anon.on) {
+    return `<span class="chip" style="--chip:${COLORS[r.carrier] || "#8c8a85"}">${esc(r.carrier)}</span>`;
+  }
+  const a = anon.aliases[r.carrier];
+  return a ? `<span class="chip" style="--chip:${a.color}">${esc(a.letter)}</span>` : dash;
+}
+
+function render() {
+  if (cells === null) return;
+  const content = document.getElementById("content");
+  document.getElementById("count").textContent =
+    `${cells.length} cell${cells.length === 1 ? "" : "s"}`;
+  if (!cells.length) {
+    content.innerHTML = '<div class="empty">No cells with a SIB1 yet.</div>';
+    seen = new Set();
+    return;
+  }
+  // Keep each open SIB1 box's scroll position across the re-render.
+  const scrolls = {};
+  document.querySelectorAll("pre[data-scroll]").forEach((el) => { scrolls[el.dataset.scroll] = el.scrollTop; });
+  const rows = cells.map((r) => {
+    const classes = [];
+    if (seen.size && !seen.has(r.key)) classes.push("new");
+    if (r.nci != null && picked.has(r.nci)) classes.push("picked");
+    const cls = (classes.length ? ` class="${classes.join(" ")}"` : "") +
+      (r.nci != null ? ` data-nci="${esc(r.nci)}"` : "");
+    const loc = r.lat == null ? dash
+      : `${Number(r.lat).toFixed(4)}, ${Number(r.lng).toFixed(4)}` +
+        (r.accuracy == null ? "" : `<br><span class="sub">± ${Math.round(r.accuracy)} m</span>`);
+    const open = expanded.has(r.key);
+    return `<tr${cls}>
+      <td class="caret"><button class="caret" data-key="${esc(r.key)}" title="${open ? "Hide" : "Show"} the raw MIB and SIB1">${open ? "▾" : "▸"}</button></td>
+      <td>${carrierCell(r)}</td>
+      <td>${r.band == null ? dash : "n" + esc(r.band)} <span class="sub">${r.duplex == null ? "" : esc(r.duplex)}</span></td>
+      <td class="num">${hide(r.freq_mhz, r.freq_mhz == null ? "" : Number(r.freq_mhz).toFixed(2))}</td>
+      <td class="num">${hide(r.bw_mhz, r.bw_mhz)}</td>
+      <td class="num">${hide(r.pci, r.pci)}</td>
+      <td class="num">${fmt(r.scs_khz)}</td>
+      <td class="mono">${fmt(r.nci)}</td>
+      <td class="num">${fmt(r.ssb_dbm)}</td>
+      <td class="num">${fmt(r.snr_db, 1)}</td>
+      <td class="mono">${loc}</td>
+    </tr>` + (open ? rawRow(r, 11) : "");
+  }).join("");
+  content.innerHTML = `<div class="wrap"><table>
+    <thead><tr>
+      <th></th><th>Carrier</th><th>Band</th>
+      <th class="num">MHz</th><th class="num">BW</th><th class="num">PCI</th><th class="num">SCS kHz</th>
+      <th>NCI</th><th class="num">SSB dBm</th><th class="num">SNR dB</th><th>Location</th>
+    </tr></thead>
+    <tbody>${rows}</tbody>
+  </table></div>`;
+  seen = new Set(cells.map((r) => r.key));
+  document.querySelectorAll("pre[data-scroll]").forEach((el) => {
+    if (scrolls[el.dataset.scroll]) el.scrollTop = scrolls[el.dataset.scroll];
+  });
+}
+</script>
+</body>
+</html>

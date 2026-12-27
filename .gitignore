@@ -1,0 +1,19 @@
+.DS_Store
+cache/
+src/cache/
+__pycache__/
+untracked/
+.claude/
+# Local host/branding configuration (copy from viz.config.example.json).
+viz.config.json
+# SCM upload configs hold private endpoint URLs.
+scm_config/*
+!scm_config/scm.config.example
+*.config
+# Export to ZMS records saved to a file when ZMS isn't connected.
+scm_records_*.jsonl
+# Temp replay/live files created by runners.
+*.tmp.csv
+*.tmp.jsonl
+*.live.csv
+viz_smoke.png

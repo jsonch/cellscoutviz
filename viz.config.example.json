@@ -1,0 +1,29 @@
+{
+  "branding": {
+    "title": "NR-Scope Visualizer",
+    "description": "NR-Scope is a real-time 5G monitoring tool. It identifies and decodes over-the-air control messages, independently from base stations and UEs, to identify cells and provide fine-grained traffic telemetry.",
+    "images": [],
+    "text": ""
+  },
+  "gapi_key_file": "",
+  "live_hosts": [
+    {
+      "name": "remote",
+      "label": "Remote sensor (live)",
+      "remote": "user@sensor-host",
+      "repo": "~/cellscout",
+      "scan_config": "",
+      "monitor_config": "",
+      "can_replace": false
+    },
+    {
+      "name": "this machine",
+      "label": "Current location (live)",
+      "remote": null,
+      "repo": "../cellscout",
+      "scan_config": "",
+      "monitor_config": "",
+      "can_replace": true
+    }
+  ]
+}

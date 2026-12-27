@@ -1,0 +1,4 @@
+{
+  "url": "https://example.com/api/basestation/ingest",
+  "dedup_minutes": 15
+}
